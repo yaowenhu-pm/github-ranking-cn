@@ -21,6 +21,7 @@ const $empty = document.getElementById("empty");
 const $dateline = document.getElementById("dateline");
 
 function deltaHtml(row) {
+  if (data.previous_at === null) return "—";
   if (row.prev_rank == null) return '<span class="delta-new">新</span>';
   const d = row.prev_rank - row.rank;
   if (d > 0) return `<span class="delta-up">↑${d}</span>`;
@@ -32,7 +33,33 @@ function esc(s) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
 
+// Older snapshots don't embed the source revision. Only display a matching guide.
+function guideFor(row, cache) {
+  if (row.guide_status) return row;
+  const record = cache?.[row.full_name];
+  if (record?.zh && record.en !== row.desc_en) {
+    return { ...row, guide_status: "changed", desc_zh: "" };
+  }
+  if (record?.v === 2 && record.zh && record.en === row.desc_en) {
+    return { ...row, guide_status: "current", desc_zh: record.zh };
+  }
+  const status = row.desc_zh ? "unverified" : row.desc_en ? "untranslated" : "empty";
+  return { ...row, guide_status: status, desc_zh: "" };
+}
+
+function guideText(row) {
+  const labels = {
+    changed: "原文已变，导读待核",
+    untranslated: "暂无中文导读",
+    unverified: "导读来源待核",
+    empty: "暂无简介",
+  };
+  if (row.guide_status === "current" && row.desc_zh) return row.desc_zh;
+  return [labels[row.guide_status] || "导读待核", row.desc_en].filter(Boolean).join(" · ");
+}
+
 function render() {
+  if (!data) return;
   const q = $search.value.trim().toLowerCase();
   const rows = data.lists[activeTab].filter((r) => {
     if (!q) return true;
@@ -46,7 +73,7 @@ function render() {
   $ranking.innerHTML = rows
     .map((r) => {
       const name = r.full_name.split("/")[1];
-      const desc = r.desc_zh || r.desc_en || "（暂无简介）";
+      const desc = guideText(r);
       const LANG_TABS = ["python", "javascript", "typescript", "go", "java", "rust"];
       const lang = !LANG_TABS.includes(activeTab) && r.language ? `<span class="lang-tag">${esc(r.language)}</span>` : "";
       const biliUrl = `https://search.bilibili.com/all?keyword=${encodeURIComponent(name)}`;
@@ -91,14 +118,27 @@ $tabs.addEventListener("click", (e) => {
 
 $search.addEventListener("input", render);
 
-fetch("data/rankings.json")
-  .then((r) => r.json())
-  .then((d) => {
-    data = d;
-    $dateline.textContent = `开源项目 Star 排行 · 数据更新于 ${d.updated_at}`;
-    renderTabs();
-    render();
-  })
-  .catch(() => {
-    $dateline.textContent = "数据加载失败，请稍后刷新重试";
-  });
+async function readJson(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("数据请求失败");
+  return response.json();
+}
+
+async function loadRankings() {
+  const snapshot = await readJson("data/rankings.json");
+  const legacy = Object.values(snapshot.lists).some(rows => rows.some(row => !row.guide_status));
+  const cache = legacy ? await readJson("data/translations.json").catch(() => null) : null;
+  for (const [key, rows] of Object.entries(snapshot.lists)) {
+    snapshot.lists[key] = rows.map(row => guideFor(row, cache));
+  }
+  data = snapshot;
+  const comparison = snapshot.previous_at === null ? "暂无对比快照"
+    : "对比上次快照 " + (snapshot.previous_at || "（旧版未记录时间）");
+  $dateline.textContent = "本次快照 " + snapshot.updated_at + " · " + comparison;
+  renderTabs();
+  render();
+}
+
+loadRankings().catch(() => {
+  $dateline.textContent = "数据加载失败，请稍后刷新重试";
+});

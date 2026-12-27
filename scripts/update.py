@@ -3,7 +3,7 @@
 
 每日由 GitHub Actions 调用；本地调试直接运行。
 中文导读由 Claude 撰写并缓存在 data/translations.json（v=2），
-本脚本只消费缓存；新上榜且无缓存的项目先显示英文原简介，
+英文来源变化后暂时显示原简介，
 由维护者定期让 Claude 补写。DEEPSEEK_API_KEY 仅作为可选兜底。
 环境变量：
   GITHUB_TOKEN      可选，提高 API 配额
@@ -144,6 +144,19 @@ def translate_batch(items, api_key):
     return {items[i][0]: t for i, t in enumerate(translations)}
 
 
+def apply_guide(row, cache):
+    """Keep a superseded translation in the cache but never show it as current."""
+    entry = cache.get(row["full_name"], {})
+    row["desc_zh"] = ""
+    if entry.get("zh") and entry.get("en") != row["desc_en"]:
+        row["guide_status"] = "changed"
+    elif entry.get("zh") and entry.get("v") == 2:
+        row["desc_zh"] = entry["zh"]
+        row["guide_status"] = "current"
+    else:
+        row["guide_status"] = "untranslated" if row["desc_en"] else "empty"
+
+
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     old = load_json(RANKINGS_PATH, {})
@@ -222,9 +235,10 @@ def main():
 
     for rows in lists.values():
         for row in rows:
-            row["desc_zh"] = cache.get(row["full_name"], {}).get("zh", "")
+            apply_guide(row, cache)
 
     out = {
+        "previous_at": old.get("updated_at"),
         "updated_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
         "lists": lists,
     }
